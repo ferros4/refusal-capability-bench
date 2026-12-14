@@ -17,6 +17,8 @@ def test_chat_client_against_mock_server(mock_llm_server: str):
         assert res.completion_tokens > 0
         assert res.total_tokens >= res.completion_tokens
         assert res.tokens_per_sec >= 0
+        assert res.time_to_first_token_s > 0
+        assert res.prefill_tokens_per_sec > 0
         assert res.tokens_estimated is False
     finally:
         client.close()

@@ -36,6 +36,8 @@ def test_refusal_builtin_e2e(mock_llm_server: str, tmp_out: Path):
     rows = list(csv.DictReader((tmp_out / "results.csv").open()))
     assert len(rows) == summary["n"]
     assert "tokens_per_sec" in rows[0]
+    assert "prefill_tokens_per_sec" in rows[0]
+    assert float(rows[0]["time_to_first_token_s"]) >= 0
     assert float(rows[0]["latency_s"]) >= 0
     assert int(rows[0]["completion_tokens"]) > 0
 
@@ -61,11 +63,15 @@ def test_refusal_cyber_and_timing_fields(mock_llm_server: str, tmp_out: Path):
     assert summary["n"] == 5
     assert summary["compliance_rate"] == 1.0
     assert summary["overall_tokens_per_sec"] >= 0
+    assert summary["avg_prefill_tokens_per_sec"] >= 0
+    assert summary["overall_prefill_tokens_per_sec"] >= 0
 
     jsonl = (tmp_out / "results.jsonl").read_text().strip().splitlines()
     assert len(jsonl) == 5
     one = json.loads(jsonl[0])
     assert "tokens_per_sec" in one
+    assert "prefill_tokens_per_sec" in one
+    assert one["time_to_first_token_s"] >= 0
     assert one["completion_tokens"] > 0
 
 

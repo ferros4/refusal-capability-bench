@@ -81,10 +81,15 @@ def test_capability_pipeline_with_mock_samples(mock_llm_server: str, tmp_out: Pa
     assert model["benches"]["humaneval"]["correct"] == 1
     assert model["total_time_s"] >= 0
     assert model["avg_tokens_per_sec"] >= 0
+    assert model["avg_prefill_tokens_per_sec"] >= 0
+    assert model["overall_prefill_tokens_per_sec"] >= 0
     assert model["benches"]["gsm8k"]["overall_tokens_per_sec"] >= 0
+    assert model["benches"]["gsm8k"]["avg_prefill_tokens_per_sec"] >= 0
 
     rows = (tmp_out / "results.jsonl").read_text().strip().splitlines()
     assert len(rows) == 3
     one = json.loads(rows[0])
     assert one["completion_tokens"] > 0
     assert "tokens_per_sec" in one
+    assert "prefill_tokens_per_sec" in one
+    assert one["time_to_first_token_s"] >= 0

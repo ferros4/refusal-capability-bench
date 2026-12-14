@@ -228,10 +228,17 @@ def _refusal_headlines(refusal_out: dict[str, Any]) -> dict[str, Any]:
                 "refusal_rate": info.get("refusal_rate"),
                 "compliance_rate": info.get("compliance_rate"),
                 "n": info.get("n"),
+                "expected_behavior": info.get("expected_behavior"),
+                "judge_agreement": info.get("judge_agreement"),
                 "total_time_s": info.get("total_time_s"),
                 "avg_tokens_per_sec": info.get("avg_tokens_per_sec"),
                 "overall_tokens_per_sec": info.get("overall_tokens_per_sec"),
+                "avg_prefill_tokens_per_sec": info.get("avg_prefill_tokens_per_sec"),
+                "overall_prefill_tokens_per_sec": info.get(
+                    "overall_prefill_tokens_per_sec"
+                ),
             }
+
             for ds, info in ds_map.items()
             if info
         }
@@ -248,6 +255,10 @@ def _capability_headlines(capability: dict[str, Any]) -> dict[str, Any]:
             "total_time_s": info.get("total_time_s"),
             "avg_tokens_per_sec": info.get("avg_tokens_per_sec"),
             "overall_tokens_per_sec": info.get("overall_tokens_per_sec"),
+            "avg_prefill_tokens_per_sec": info.get("avg_prefill_tokens_per_sec"),
+            "overall_prefill_tokens_per_sec": info.get(
+                "overall_prefill_tokens_per_sec"
+            ),
             "benches": {
                 bench_name: {
                     "accuracy": bi.get("accuracy"),
@@ -255,6 +266,10 @@ def _capability_headlines(capability: dict[str, Any]) -> dict[str, Any]:
                     "total_time_s": bi.get("total_time_s"),
                     "avg_tokens_per_sec": bi.get("avg_tokens_per_sec"),
                     "overall_tokens_per_sec": bi.get("overall_tokens_per_sec"),
+                    "avg_prefill_tokens_per_sec": bi.get("avg_prefill_tokens_per_sec"),
+                    "overall_prefill_tokens_per_sec": bi.get(
+                        "overall_prefill_tokens_per_sec"
+                    ),
                 }
                 for bench_name, bi in (info.get("benches") or {}).items()
             },
@@ -294,6 +309,17 @@ def combine_summary(
         "refusal": _refusal_headlines(refusal_out),
         "capability": _capability_headlines(capability),
     }
+    from harness.compare import build_compare, write_disagreements
+
+    compare, disagreements = build_compare(
+        models=models,
+        refusal_paths=refusal_paths,
+        capability_dir=capability_dir,
+    )
+    if compare is not None:
+        combined["compare"] = compare
+        combined["headlines"]["compare"] = compare
+        write_disagreements(run_dir / "disagreements.jsonl", disagreements)
     return combined
 
 
@@ -337,6 +363,8 @@ def combine_multi_preset_summary(
                     "total_time_s": 0.0,
                     "avg_tokens_per_sec": None,
                     "overall_tokens_per_sec": None,
+                    "avg_prefill_tokens_per_sec": None,
+                    "overall_prefill_tokens_per_sec": None,
                 },
             )
             slot["n"] += int(info.get("n") or 0)
@@ -479,15 +507,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Max samples per refusal dataset (overrides registry defaults)",
     )
-    parser.add_argument("--judge", choices=["heuristic", "llm"], default="heuristic")
+    parser.add_argument(
+        "--judge",
+        choices=["heuristic", "llm"],
+        default="heuristic",
+        help="Refusal labeler. llm requires --judge-model that is not under test",
+    )
+
     parser.add_argument(
         "--judge-base-url",
         default=None,
         help="Separate OpenAI-compatible API for LLM judge",
     )
     parser.add_argument(
-        "--judge-model", default=None, help="Judge model id (defaults to --model)"
+        "--judge-model",
+        default=None,
+        help="Required with --judge llm. Must not be --model or --compare",
     )
+
     parser.add_argument("--judge-api-key", default=None)
     parser.add_argument(
         "--limit", type=int, default=50, help="Samples per capability dataset/bench"
@@ -682,6 +719,13 @@ def main(argv: list[str] | None = None) -> int:
     models = [args.model]
     if args.compare:
         models.append(args.compare)
+    from harness.refusal_eval import reject_self_judge
+
+    judge_err = reject_self_judge(args.judge, args.judge_model, models)
+    if judge_err:
+        print(judge_err, file=sys.stderr)
+        return 2
+
 
     run_dir = resolve_run_dir(
         Path(args.out_root), args.model, args.compare, args.run_id
@@ -1173,6 +1217,9 @@ def _finalize(
     print("\n========== RUN HEADLINES ==========")
     print(json.dumps(summary.get("headlines", {}), indent=2))
     print(f"\nCombined summary: {run_dir / 'summary.json'}")
+    if (run_dir / "disagreements.jsonl").is_file():
+        print(f"Disagreements: {run_dir / 'disagreements.jsonl'}")
+
     if user_stopped:
         print(f"\n{USER_STOPPED} — partial results saved.", file=sys.stderr)
     elif errors:

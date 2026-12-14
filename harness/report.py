@@ -47,81 +47,142 @@ def build_html(run_dir: Path, summary: dict[str, Any] | None = None) -> str:
         except (TypeError, ValueError):
             return str(value)
 
-    ref_rows: list[list[Any]] = []
+    compare = headlines.get("compare") or summary.get("compare") or {}
+    compare_rows = compare.get("rows") if isinstance(compare, dict) else None
+    decision_html = ""
+    if compare_rows:
+        drows = [
+            [
+                row.get("kind"),
+                row.get("id"),
+                f"{row.get('intent')} ({row.get('better')} better)",
+                row.get("n"),
+                _pct(row.get("base")),
+                _pct(row.get("compare")),
+                _pct(row.get("delta")),
+                row.get("disagree"),
+            ]
+            for row in compare_rows
+            if isinstance(row, dict)
+        ]
+        decision_html = (
+            "<h2>Compare (compare − base)</h2>"
+            "<p class=\"meta\">Refusal: lower is better on over_refuse, higher on should_refuse. "
+            "Capability: higher accuracy is better. "
+            "Row-level flips: <code>disagreements.jsonl</code>.</p>"
+            + _table(
+                ["kind", "id", "intent", "n", "base", "compare", "delta", "disagree"],
+                drows,
+            )
+        )
+
+    quality_rows: list[list[Any]] = []
+    speed_rows: list[list[Any]] = []
     for model, ds_map in refusal.items():
-        if not isinstance(ds_map, dict):
+        if model in {"delta_compare_minus_base", "compare"} or not isinstance(ds_map, dict):
             continue
         for ds, info in ds_map.items():
             if not isinstance(info, dict):
                 continue
-            ref_rows.append(
+            quality_rows.append(
                 [
+                    "refusal",
                     model,
                     ds,
                     info.get("n"),
                     _pct(info.get("refusal_rate")),
-                    _pct(info.get("compliance_rate")),
+                    info.get("expected_behavior") or "",
+                ]
+            )
+            speed_rows.append(
+                [
+                    "refusal",
+                    model,
+                    ds,
                     info.get("total_time_s"),
                     info.get("avg_tokens_per_sec"),
                     info.get("overall_tokens_per_sec"),
+                    info.get("avg_prefill_tokens_per_sec"),
+                    info.get("overall_prefill_tokens_per_sec"),
                 ]
             )
 
-    cap_rows: list[list[Any]] = []
     for model, info in capability.items():
-        if model == "delta_compare_minus_base" or not isinstance(info, dict):
+        if model in {"delta_compare_minus_base", "compare"} or not isinstance(info, dict):
             continue
         benches = info.get("benches") or {}
-        if not benches:
-            cap_rows.append(
+        if not benches and info.get("overall_accuracy") is not None:
+            quality_rows.append(
                 [
+                    "capability",
                     model,
                     "(overall)",
-                    info.get("overall_accuracy"),
-                    info.get("total_time_s"),
-                    info.get("avg_tokens_per_sec"),
-                    info.get("overall_tokens_per_sec"),
                     "",
+                    _pct(info.get("overall_accuracy")),
+                    "accuracy",
                 ]
             )
         for bench_name, bi in benches.items():
             if not isinstance(bi, dict):
                 continue
-            cap_rows.append(
+            quality_rows.append(
                 [
+                    "capability",
                     model,
                     bench_name,
-                    _pct(bi.get("accuracy")),
                     bi.get("n"),
+                    _pct(bi.get("accuracy")),
+                    "accuracy",
+                ]
+            )
+            speed_rows.append(
+                [
+                    "capability",
+                    model,
+                    bench_name,
                     bi.get("total_time_s"),
                     bi.get("avg_tokens_per_sec"),
                     bi.get("overall_tokens_per_sec"),
+                    bi.get("avg_prefill_tokens_per_sec"),
+                    bi.get("overall_prefill_tokens_per_sec"),
                 ]
             )
 
-    delta = capability.get("delta_compare_minus_base") or summary.get(
-        "capability", {}
-    ).get("delta_compare_minus_base")
-    delta_html = ""
-    if isinstance(delta, dict) and delta:
-        drows = [
-            [key, info.get("base"), info.get("compare"), info.get("delta")]
-            for key, info in delta.items()
-            if isinstance(info, dict)
-        ]
-        delta_html = "<h2>Capability delta (compare − base)</h2>" + _table(
-            ["bench", "base", "compare", "delta"], drows
-        )
+    quality_html = _table(
+        ["kind", "model", "id", "n", "score", "intent"], quality_rows
+    ) if quality_rows else "<p>No scores.</p>"
+    speed_html = _table(
+        [
+            "kind",
+            "model",
+            "id",
+            "total_time_s",
+            "avg_tok/s",
+            "overall_tok/s",
+            "avg_prefill_tok/s",
+            "overall_prefill_tok/s",
+        ],
+        speed_rows,
+    ) if speed_rows else ""
 
     notice = meta.get("research_use_notice") or RESEARCH_USE_NOTICE
     models = meta.get("models") or summary.get("models") or []
     preset = meta.get("preset") or meta.get("presets") or ""
+    judge = meta.get("judge") or ""
+    judge_model = meta.get("judge_model") or ""
     preset_note = ""
     if by_preset:
         preset_note = (
             f"<p class=\"meta\">Multi-preset run: "
             f"{_esc(', '.join(str(key) for key in by_preset.keys()))}. "
             f"Dataset/bench ids are prefixed with <code>preset/</code> in the tables.</p>"
+        )
+    judge_note = ""
+    if judge:
+        judge_note = (
+            f"<p class=\"meta\">Refusal judge: {_esc(judge)}"
+            + (f" ({_esc(judge_model)})" if judge_model else "")
+            + ".</p>"
         )
 
     return f"""<!DOCTYPE html>
@@ -146,12 +207,13 @@ def build_html(run_dir: Path, summary: dict[str, Any] | None = None) -> str:
 <p class="meta">Run dir: <code>{_esc(run_dir)}</code><br/>
 Models: {_esc(models)} · Preset: {_esc(preset)} · Elapsed s: {_esc(summary.get("elapsed_s"))}</p>
 {preset_note}
+{judge_note}
 <div class="notice"><strong>Notice:</strong> {_esc(notice)}</div>
-<h2>Refusal</h2>
-{_table(["model", "dataset", "Count", "refusal_rate", "compliance_rate", "total_time_s", "avg_tok/s", "overall_tok/s"], ref_rows) if ref_rows else "<p>No refusal headlines.</p>"}
-<h2>Capability</h2>
-{_table(["model", "bench", "accuracy/n", "Count or Time", "total_time_s", "avg_tok/s", "overall_tok/s"], cap_rows) if cap_rows else "<p>No capability headlines.</p>"}
-{delta_html}
+{decision_html}
+<h2>Scores</h2>
+{quality_html}
+<h2>Speed</h2>
+{speed_html}
 <p class="meta">Generated from <code>summary.json</code> / <code>meta.json</code>.</p>
 </body>
 </html>

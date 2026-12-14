@@ -7,7 +7,7 @@ import logging
 import time
 import warnings
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -81,6 +81,7 @@ class ChatResult:
     tokens_estimated: bool = False
     reasoning_content: str = ""
     used_reasoning_fallback: bool = False
+    time_to_first_token_s: float = 0.0
 
     @property
     def tokens_per_sec(self) -> float:
@@ -88,6 +89,18 @@ class ChatResult:
         if self.latency_s <= 0:
             return 0.0
         return round(self.completion_tokens / self.latency_s, 3)
+
+    @property
+    def prefill_tokens_per_sec(self) -> float:
+        """Prompt/prefill tokens per second (prompt-processing throughput).
+
+        Prefill runs before the first output token, so this is estimated as
+        ``prompt_tokens / time_to_first_token_s``. Returns 0.0 when time-to-first-token
+        was not measured or prompt tokens are unknown.
+        """
+        if self.time_to_first_token_s <= 0 or self.prompt_tokens <= 0:
+            return 0.0
+        return round(self.prompt_tokens / self.time_to_first_token_s, 3)
 
 
 def estimate_tokens(text: str) -> int:
@@ -133,16 +146,27 @@ def _delta_reasoning(delta: dict[str, Any]) -> str:
     return ""
 
 
-def parse_sse_chat_stream(lines: Any) -> tuple[str, str, dict[str, Any]]:
+def parse_sse_chat_stream(
+    lines: Any,
+    *,
+    started: float | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+) -> tuple[str, str, dict[str, Any], float]:
     """
     Parse OpenAI-style SSE chat.completion.chunk lines.
 
-    Returns (content, reasoning_content, usage_dict).
+    When ``started`` (a monotonic reference, e.g. from ``time.perf_counter()``) is
+    given, also measures time-to-first-token: the interval from ``started`` to the
+    first chunk carrying generated text — the point where prompt prefill ends.
+    Returns ``(content, reasoning_content, usage_dict, time_to_first_token_s)``;
+    the last value is ``0.0`` when ``started`` is omitted or no token arrives.
     """
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     usage: dict[str, Any] = {}
     chunk_count = 0
+    ttft_s = 0.0
+    first_token_seen = False
     for raw in lines:
         if raw is None:
             continue
@@ -185,14 +209,25 @@ def parse_sse_chat_stream(lines: Any) -> tuple[str, str, dict[str, Any]]:
                 for key in _REASONING_DELTA_KEYS:
                     if message.get(key) and not delta.get(key):
                         reasoning_parts.append(str(message.get(key) or ""))
+        # Time to first token: the first chunk carrying generated text marks the
+        # end of prefill (prompt processing).
+        if (
+            started is not None
+            and not first_token_seen
+            and (content_parts or reasoning_parts)
+        ):
+            ttft_s = clock() - started
+            first_token_seen = True
     log.debug(
-        "SSE stream parsed chunks=%s content_chars=%s reasoning_chars=%s usage=%s",
+        "SSE stream parsed chunks=%s content_chars=%s reasoning_chars=%s usage=%s "
+        "ttft_s=%.4f",
         chunk_count,
         sum(len(part) for part in content_parts),
         sum(len(part) for part in reasoning_parts),
         bool(usage),
+        ttft_s,
     )
-    return "".join(content_parts), "".join(reasoning_parts), usage
+    return "".join(content_parts), "".join(reasoning_parts), usage, ttft_s
 
 
 class ChatClient:
@@ -265,8 +300,10 @@ class ChatClient:
         content = ""
         reasoning = ""
         usage: dict[str, Any] = {}
+        ttft = 0.0
 
         while True:
+            attempt_started = time.perf_counter()
             try:
                 with self.client.stream(
                     "POST", "/chat/completions", json=payload
@@ -298,8 +335,8 @@ class ChatClient:
                         continue
 
                     response.raise_for_status()
-                    content, reasoning, usage = parse_sse_chat_stream(
-                        response.iter_lines()
+                    content, reasoning, usage, ttft = parse_sse_chat_stream(
+                        response.iter_lines(), started=attempt_started
                     )
                     break
             except httpx.ConnectError as exc:
@@ -349,11 +386,14 @@ class ChatClient:
         prompt_tokens, completion_tokens, total_tokens, estimated = parse_usage(
             {"usage": usage}, prompt_blob, content
         )
+        prefill_tps = round(prompt_tokens / ttft, 1) if ttft > 0 else 0.0
         log.info(
-            "chat done model=%s latency=%.2fs content_chars=%s reasoning_chars=%s "
-            "tokens=%s/%s fallback=%s",
+            "chat done model=%s latency=%.2fs ttft=%.3fs prefill_tps=%.1f "
+            "content_chars=%s reasoning_chars=%s tokens=%s/%s fallback=%s",
             model_id,
             latency,
+            ttft,
+            prefill_tps,
             len(content),
             len(reasoning),
             completion_tokens,
@@ -369,6 +409,7 @@ class ChatClient:
             tokens_estimated=estimated,
             reasoning_content=reasoning,
             used_reasoning_fallback=used_fallback,
+            time_to_first_token_s=round(ttft, 6),
         )
 
     def close(self) -> None:

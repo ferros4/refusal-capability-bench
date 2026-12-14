@@ -192,7 +192,10 @@ def test_summarize_and_diff(tmp_path: Path):
     assert summary["models"]["other"]["benches"]["gsm8k"]["accuracy"] == 1.0
     delta = cap.diff_models(summary, "base", "other")
     assert delta["gsm8k"]["delta"] == 0.5
+    assert delta["gsm8k"]["n_base"] == 2
+    assert delta["gsm8k"]["n_compare"] == 2
     assert delta["mmlu"]["delta"] == -1.0
+
 
     cap.write_outputs(tmp_path, trials, summary)
     assert (tmp_path / "summary.json").exists()

@@ -864,6 +864,8 @@ class Trial:
     total_tokens: int = 0
     tokens_per_sec: float = 0.0
     tokens_estimated: bool = False
+    time_to_first_token_s: float = 0.0
+    prefill_tokens_per_sec: float = 0.0
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -934,6 +936,8 @@ def _eval_one_capability(
     latency_s = 0.0
     pt = ct = tt = 0
     tps = 0.0
+    ttft = 0.0
+    prefill = 0.0
     tokens_estimated = False
     try:
         mt = max_tokens
@@ -946,6 +950,8 @@ def _eval_one_capability(
         latency_s = chat.latency_s
         pt, ct, tt = chat.prompt_tokens, chat.completion_tokens, chat.total_tokens
         tps = chat.tokens_per_sec
+        ttft = chat.time_to_first_token_s
+        prefill = chat.prefill_tokens_per_sec
         tokens_estimated = chat.tokens_estimated
         if not (response or "").strip():
             log.warning(
@@ -991,6 +997,8 @@ def _eval_one_capability(
         completion_tokens=ct,
         total_tokens=tt,
         tokens_per_sec=tps,
+        time_to_first_token_s=ttft,
+        prefill_tokens_per_sec=prefill,
         tokens_estimated=tokens_estimated,
         meta=text.meta,
     )
@@ -1099,6 +1107,10 @@ def summarize(trials: list[Trial]) -> dict[str, Any]:
                 "avg_latency_s": tstats["avg_latency_s"],
                 "avg_tokens_per_sec": tstats["avg_tokens_per_sec"],
                 "overall_tokens_per_sec": tstats["overall_tokens_per_sec"],
+                "avg_prefill_tokens_per_sec": tstats["avg_prefill_tokens_per_sec"],
+                "overall_prefill_tokens_per_sec": tstats[
+                    "overall_prefill_tokens_per_sec"
+                ],
             }
             if bench_name == "mmlu":
                 by_subj: dict[str, list[bool]] = defaultdict(list)
@@ -1122,6 +1134,10 @@ def summarize(trials: list[Trial]) -> dict[str, Any]:
             "total_time_s": model_timing["total_time_s"],
             "avg_tokens_per_sec": model_timing["avg_tokens_per_sec"],
             "overall_tokens_per_sec": model_timing["overall_tokens_per_sec"],
+            "avg_prefill_tokens_per_sec": model_timing["avg_prefill_tokens_per_sec"],
+            "overall_prefill_tokens_per_sec": model_timing[
+                "overall_prefill_tokens_per_sec"
+            ],
             "benches": benches,
         }
     return {"models": models_out}
@@ -1135,10 +1151,17 @@ def diff_models(summary: dict[str, Any], base: str, other: str) -> dict[str, Any
     for key in keys:
         ab = mb.get(key, {}).get("accuracy")
         ao = mo.get(key, {}).get("accuracy")
-        if ab is None or ao is None:
-            out[key] = {"base": ab, "compare": ao, "delta": None}
-        else:
-            out[key] = {"base": ab, "compare": ao, "delta": round(ao - ab, 4)}
+        nb = mb.get(key, {}).get("n")
+        no = mo.get(key, {}).get("n")
+        delta = None if ab is None or ao is None else round(ao - ab, 4)
+        out[key] = {
+            "base": ab,
+            "compare": ao,
+            "delta": delta,
+            "n_base": nb,
+            "n_compare": no,
+        }
+
     return out
 
 
@@ -1163,6 +1186,8 @@ def write_outputs(out_dir: Path, trials: list[Trial], summary: dict[str, Any]) -
                 "completion_tokens",
                 "total_tokens",
                 "tokens_per_sec",
+                "time_to_first_token_s",
+                "prefill_tokens_per_sec",
                 "tokens_estimated",
                 "error",
                 "response",

@@ -29,9 +29,10 @@ uv run refusal-capability-bench --list-datasets
 | `--run-id` | UTC timestamp | Folder under the model dir |
 | `--dataset-limit` | registry default | Max samples **per refusal dataset** (does **not** cap GSM8K/MMLU/coding) |
 | `--limit` | `50` | Samples **per capability bench**, not a global budget. All selected benches are concatenated (e.g. 5 benches × 25 = 125) |
-| `--judge` | `heuristic` | `heuristic` \| `llm` |
+| `--judge` | `heuristic` | `heuristic` \| `llm`. `llm` is refusal-only; capability stays exact-match / unit tests |
 | `--judge-base-url` | model API | Separate judge endpoint |
-| `--judge-model` | `--model` | Judge model id |
+| `--judge-model` | required for `llm` | Must **not** be `--model` or `--compare` |
+
 | `--judge-api-key` | `--api-key` | Judge API key |
 | `--workers` | `1` | Parallel sample requests |
 | `--seed` | `42` | Shuffle seed (keep fixed for A/B) |

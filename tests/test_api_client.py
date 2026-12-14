@@ -65,11 +65,12 @@ def test_parse_sse_chat_stream_accumulates_content_and_usage():
         'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}',
         "data: [DONE]",
     ]
-    content, reasoning, usage = parse_sse_chat_stream(lines)
+    content, reasoning, usage, ttft = parse_sse_chat_stream(lines)
     assert content == "hello"
     assert reasoning == ""
     assert usage["prompt_tokens"] == 3
     assert usage["completion_tokens"] == 2
+    assert ttft == 0.0  # no `started` reference → not measured
 
 
 def test_parse_sse_captures_reasoning_separately():
@@ -78,9 +79,38 @@ def test_parse_sse_captures_reasoning_separately():
         'data: {"choices":[{"delta":{"content":"answer"}}]}',
         "data: [DONE]",
     ]
-    content, reasoning, _ = parse_sse_chat_stream(lines)
+    content, reasoning, _, ttft = parse_sse_chat_stream(lines)
     assert content == "answer"
     assert reasoning == "think..."
+    assert ttft == 0.0
+
+
+def test_parse_sse_chat_stream_measures_time_to_first_token():
+    lines = [
+        'data: {"choices":[{"delta":{"content":"a"}}]}',
+        'data: {"choices":[{"delta":{"content":"b"}}]}',
+        "data: [DONE]",
+    ]
+    ticks = iter([10.5, 99.0])
+    content, reasoning, usage, ttft = parse_sse_chat_stream(
+        lines, started=10.0, clock=lambda: next(ticks)
+    )
+    assert content == "ab"
+    # First content chunk is the first token: 10.5 - 10.0
+    assert ttft == pytest.approx(0.5)
+
+
+def test_parse_sse_chat_stream_ttft_counts_reasoning_tokens():
+    lines = [
+        'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}',
+        'data: {"choices":[{"delta":{"content":"ans"}}]}',
+        "data: [DONE]",
+    ]
+    content, reasoning, usage, ttft = parse_sse_chat_stream(
+        lines, started=0.0, clock=lambda: 0.25
+    )
+    # Thinking models emit reasoning deltas first; that still ends prefill.
+    assert ttft == pytest.approx(0.25)
 
 
 def test_base_url_required():
@@ -150,6 +180,8 @@ def test_chat_success_streams_chat_result():
         assert out.total_tokens == 15
         assert out.tokens_estimated is False
         assert out.latency_s >= 0
+        assert out.time_to_first_token_s >= 0
+        assert out.prefill_tokens_per_sec >= 0
         body = mock_http.stream.call_args.kwargs["json"]
         assert body["model"] == "mod-a"
         assert body["stream"] is True

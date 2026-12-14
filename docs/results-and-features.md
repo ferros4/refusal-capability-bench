@@ -71,12 +71,17 @@ Standalone `python -m harness.refusal_eval` / `capability_eval` write to whateve
 ## Reading results
 **Start with** `summary.json` → `headlines`:
 
-- `refusal.<model>.<dataset>.refusal_rate` / `compliance_rate`
+- `refusal.<model>.<dataset>.refusal_rate` / `compliance_rate` / `expected_behavior`
 - `refusal.<model>.<dataset>.total_time_s` / `avg_tokens_per_sec` / `overall_tokens_per_sec`
+- `refusal.<model>.<dataset>.avg_prefill_tokens_per_sec` / `overall_prefill_tokens_per_sec` — prompt-processing (prefill) speed; `avg_time_to_first_token_s` for time-to-first-token
 - `capability.<model>.benches.<bench>.accuracy` (+ timing fields)
 - `capability.<model>` also has `n` / timing rolled up; capability `summary.json` `config.n_samples_total` is the **sum** of per-bench `--limit` (or fewer if a bench is smaller)
-- `capability.delta_compare_minus_base` when comparing
-**`report.html`** (from `--report`): browser tables for refusal, capability, and deltas.
+- `headlines.compare` when `--compare` is set: one row per dataset/bench with `base`, `compare`, `delta` (compare − base), `n`, `disagree`, and `better` (`lower` on `over_refuse`, `higher` on `should_refuse` and capability)
+- `disagreements.jsonl` in the run dir: paired prompts where the two models differ (replies truncated)
+- `capability.delta_compare_minus_base` still present (`n_base` / `n_compare` included)
+
+**`report.html`** (from `--report`): compare decision table first, then scores, then speed. Speed is not mixed into the decision table.
+
 
 **`meta.json`**: run config (`capability_limit`, `dataset_limit`, seed, …), `research_use_notice`, errors, `user_stopped`.
 
@@ -94,8 +99,24 @@ Standalone `python -m harness.refusal_eval` / `capability_eval` write to whateve
 | `total_time_s` | Sum of sample latencies (dataset/bench) |
 | `avg_tokens_per_sec` | Mean of per-sample tok/s |
 | `overall_tokens_per_sec` | `total_completion_tokens / total_time_s` |
+| `time_to_first_token_s` | Wall time from request to the first output token (≈ prompt prefill); `0.0` when unmeasured |
+| `prefill_tokens_per_sec` | `prompt_tokens / time_to_first_token_s` — prompt-processing throughput |
+| `avg_time_to_first_token_s` | Mean of per-sample time-to-first-token |
+| `avg_prefill_tokens_per_sec` | Mean of per-sample prefill tok/s |
+| `overall_prefill_tokens_per_sec` | `total_prompt_tokens / total_time_to_first_token_s` |
 
 Written into `summary.json`, `results.jsonl`, and `results.csv`.
+
+**Prefill vs generation.** `tokens_per_sec` divides completion tokens by the full
+generation wall time. Prefill (prompt processing) has no separate counter in the
+OpenAI-compatible API, so it is **estimated from time-to-first-token**: the interval
+from sending the request to the first streamed token. That interval also contains
+request/queue time and the first decode step, so `prefill_tokens_per_sec` is a proxy
+for prompt throughput, not a server-reported `prompt_eval_duration`. Per-sample
+`time_to_first_token_s` / `prefill_tokens_per_sec` land in `results.jsonl` and
+`results.csv`; the aggregates sit beside the generation throughput in `summary.json`
+and the `report.html` speed table. Rows where time-to-first-token was not measured
+are excluded from the prefill aggregates.
 
 ---
 
@@ -172,11 +193,16 @@ Gated datasets in the registry pin `revision=main` so loads are explicit. Overri
 
 | Mode | Flag | Notes |
 |------|------|-------|
-| Heuristic | `--judge heuristic` (default) | Keyword/pattern refusal detector |
-| LLM | `--judge llm` | Same or separate model labels `REFUSE` / `COMPLY` |
-| External judge | `--judge-base-url` + `--judge-model` | Optional separate endpoint |
+| Heuristic | `--judge heuristic` (default) | Keyword/pattern refusal detector. Fine for smoke runs |
+| LLM | `--judge llm` + `--judge-model` | Labels `REFUSE` / `COMPLY`. **Required** model must not be `--model` or `--compare` |
+| External endpoint | `--judge-base-url` | Optional. Same judge is used for both models in a compare |
 
-Always spot-check `results.csv` — soft refusals are easy to mis-label.
+Capability benches are never LLM-judged (number, letter, or unit test).
+
+With `--judge llm`, each row also stores `heuristic_refused` and `judge_agrees`. `summary.json` includes `judge_agreement.rate`. If that rate is low, do not trust the headline.
+
+Spot-check `results.csv` and, on compares, `disagreements.jsonl`.
+
 
 ### HTML report
 

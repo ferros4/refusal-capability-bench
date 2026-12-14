@@ -9,13 +9,13 @@ pyproject.toml              # package + console script + uv config
 uv.lock                     # locked dependencies (uv)
 requirements.txt            # optional pip export from uv
 harness/
-  api_client.py             # OpenAI-compatible HTTP client (SSE stream)
+  api_client.py             # OpenAI-compatible HTTP client (SSE stream, time-to-first-token)
   logging_config.py         # stdlib logging → console + file
   presets.py                # suite presets (source of truth)
   refusal_datasets.py       # refusal dataset registry + bundles
   refusal_eval.py           # refusal runner (standalone OK)
   capability_eval.py        # GSM8K / MMLU / coding (HumanEval, MBPP, HumanEval+)
-  metrics.py                # timing / tokens-per-sec
+  metrics.py                # timing / tokens-per-sec / prefill throughput
   prompt_cache.py           # seeded prompt snapshots
   hf_auth.py                # gated HF preflight
   report.py                 # HTML report generator

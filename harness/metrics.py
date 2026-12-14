@@ -11,6 +11,7 @@ class TimedSample(Protocol):
     prompt_tokens: int
     total_tokens: int
     tokens_per_sec: float
+    time_to_first_token_s: float
     tokens_estimated: bool
     error: str
 
@@ -47,6 +48,36 @@ def timing_stats(rows: Iterable[Any]) -> dict[str, Any]:
     # Overall throughput: total completion tokens / total wall time
     overall_tps = round(total_completion / total_time, 3) if total_time > 0 else 0.0
 
+    # Prefill throughput: prompt tokens processed during time-to-first-token.
+    # Only samples with a measured TTFT contribute (older/estimated rows excluded).
+    ttft_pool = [
+        row
+        for row in pool
+        if float(getattr(row, "time_to_first_token_s", 0) or 0) > 0
+    ]
+    total_ttft = sum(
+        float(getattr(row, "time_to_first_token_s", 0) or 0) for row in ttft_pool
+    )
+    total_prompt_timed = sum(
+        int(getattr(row, "prompt_tokens", 0) or 0) for row in ttft_pool
+    )
+    prefill_tps_vals = [
+        int(getattr(row, "prompt_tokens", 0) or 0)
+        / float(getattr(row, "time_to_first_token_s", 0) or 0)
+        for row in ttft_pool
+        if int(getattr(row, "prompt_tokens", 0) or 0) > 0
+    ]
+    avg_ttft = round(total_ttft / len(ttft_pool), 3) if ttft_pool else 0.0
+    avg_prefill_tps = (
+        round(sum(prefill_tps_vals) / len(prefill_tps_vals), 3)
+        if prefill_tps_vals
+        else 0.0
+    )
+    # Aggregate prefill: total prompt tokens / total time-to-first-token.
+    overall_prefill_tps = (
+        round(total_prompt_timed / total_ttft, 3) if total_ttft > 0 else 0.0
+    )
+
     return {
         "n_timed": count,
         "total_time_s": round(total_time, 3),
@@ -56,5 +87,9 @@ def timing_stats(rows: Iterable[Any]) -> dict[str, Any]:
         "total_tokens": total_tokens,
         "avg_tokens_per_sec": avg_tps,
         "overall_tokens_per_sec": overall_tps,
+        "total_time_to_first_token_s": round(total_ttft, 3),
+        "avg_time_to_first_token_s": avg_ttft,
+        "avg_prefill_tokens_per_sec": avg_prefill_tps,
+        "overall_prefill_tokens_per_sec": overall_prefill_tps,
         "tokens_estimated": estimated,
     }
